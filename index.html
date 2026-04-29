@@ -1,0 +1,640 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { 
+  Briefcase, Search, Activity, AlertOctagon, 
+  Eye, Zap, Shield, ChevronRight, XCircle, DollarSign,
+  TrendingUp, Scale, Clock, AlertTriangle, Fingerprint,
+  Coffee, Layers, Lock, Unlock, Store, Banknote, Map
+} from 'lucide-react';
+
+// --- DATA FROM SPREADSHEETS ---
+const INDUSTRIES = [
+  { name: 'Restaurant/Bar', volatility: 'Medium', baseRisk: 15, revMult: 1.0 },
+  { name: 'Trucking', volatility: 'Extreme', baseRisk: 35, revMult: 1.2 },
+  { name: 'Manufacturing', volatility: 'Low', baseRisk: 5, revMult: 1.5 },
+  { name: 'Construction', volatility: 'High', baseRisk: 25, revMult: 1.3 },
+  { name: 'Medical/Physician', volatility: 'Low', baseRisk: -5, revMult: 2.0 },
+  { name: 'E-commerce', volatility: 'Medium', baseRisk: 10, revMult: 1.4 },
+  { name: 'Auto Repair', volatility: 'Low', baseRisk: 0, revMult: 0.9 },
+  { name: 'Law Firms', volatility: 'High', baseRisk: 20, revMult: 1.1 }
+];
+
+const INITIAL_CAPITAL = 100000;
+const BASE_ENERGY = 2;
+const BASE_DRAW = 4;
+
+const formatMoney = (amount) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(amount);
+const randn_bm = () => {
+  let u = 0, v = 0;
+  while(u === 0) u = Math.random();
+  while(v === 0) v = Math.random();
+  return Math.sqrt( -2.0 * Math.log( u ) ) * Math.cos( 2.0 * Math.PI * v );
+}
+
+// --- CARD & RELIC LIBRARIES ---
+const CARD_POOL = [
+  { id: 'c_fico', name: 'Credit Pull', type: 'REVEAL', target: 'fico', energy: 1, desc: 'Reveal the Credit Profile.', icon: Eye, color: 'bg-blue-900/40 border-blue-500/50 text-blue-300' },
+  { id: 'c_bank', name: 'Bank Login', type: 'REVEAL', target: 'bank', energy: 1, desc: 'Reveal Bank Statements.', icon: Eye, color: 'bg-blue-900/40 border-blue-500/50 text-blue-300' },
+  { id: 'c_ucc', name: 'UCC Search', type: 'REVEAL', target: 'position', energy: 1, desc: 'Reveal existing Positions.', icon: Eye, color: 'bg-blue-900/40 border-blue-500/50 text-blue-300' },
+  { id: 'c_tib', name: 'SOS Check', type: 'REVEAL', target: 'tib', energy: 1, desc: 'Reveal Time in Business.', icon: Eye, color: 'bg-blue-900/40 border-blue-500/50 text-blue-300' },
+  { id: 'c_split', name: 'The Split', type: 'MODIFIER', energy: 1, mod: { risk: -20, factor: -0.10 }, desc: '-20 Risk, -0.10 Factor.', icon: Scale, color: 'bg-emerald-900/40 border-emerald-500/50 text-emerald-300' },
+  { id: 'c_short', name: 'Short Term', type: 'MODIFIER', energy: 1, mod: { risk: -10, factor: 0 }, desc: '-10 Risk. Fast payback.', icon: Clock, color: 'bg-emerald-900/40 border-emerald-500/50 text-emerald-300' },
+  { id: 'c_collat', name: 'Collateral', type: 'MODIFIER', energy: 2, mod: { risk: -35, factor: -0.15 }, desc: '-35 Risk, -0.15 Factor. Very safe.', icon: Lock, color: 'bg-emerald-900/40 border-emerald-500/50 text-emerald-300' },
+  { id: 'c_greed', name: 'Max Factor', type: 'MODIFIER', energy: 1, mod: { risk: +15, factor: +0.20 }, desc: '+15 Risk, +0.20 Factor. Greed is good.', icon: TrendingUp, color: 'bg-red-900/40 border-red-500/50 text-red-300' },
+  { id: 'c_coffee', name: 'Espresso', type: 'ENERGY', energy: 0, val: 2, desc: 'Gain 2 Energy.', icon: Coffee, color: 'bg-amber-900/40 border-amber-500/50 text-amber-300' },
+];
+
+const RELIC_POOL = [
+  { id: 'r_adderall', name: 'Prescription', desc: 'Start each encounter with +1 Energy.', cost: 400, icon: Zap },
+  { id: 'r_bloomberg', name: 'Terminal', desc: 'Draw +1 Card each turn.', cost: 500, icon: Layers },
+  { id: 'r_syndicate', name: 'Syndicate', desc: 'Max Capital buffer +$50,000 immediately.', cost: 800, icon: Briefcase },
+  { id: 'r_golf', name: 'Golf Membership', desc: 'Technical Plays yield +0.05 higher Factor.', cost: 600, icon: Activity },
+];
+
+const STARTING_DECK = ['c_fico', 'c_bank', 'c_ucc', 'c_split', 'c_split'];
+
+const shuffleArray = (array) => {
+  let curId = array.length;
+  while (0 !== curId) {
+    let randId = Math.floor(Math.random() * curId);
+    curId -= 1;
+    let tmp = array[curId];
+    array[curId] = array[randId];
+    array[randId] = tmp;
+  }
+  return array;
+}
+
+// --- CORE COMPONENT ---
+export default function UnderwritersGambit() {
+  const [gameState, setGameState] = useState('MENU'); // MENU, INTERMISSION, ENCOUNTER, DRAFT, SHOP, GAMEOVER
+  
+  // Run Meta
+  const [capital, setCapital] = useState(INITIAL_CAPITAL);
+  const [commission, setCommission] = useState(0); // Currency for shop
+  const [day, setDay] = useState(1);
+  const [deck, setDeck] = useState([]);
+  const [relics, setRelics] = useState([]);
+  
+  // Encounter State
+  const [boss, setBoss] = useState(null);
+  const [energy, setEnergy] = useState(BASE_ENERGY);
+  const [drawPile, setDrawPile] = useState([]);
+  const [hand, setHand] = useState([]);
+  const [discardPile, setDiscardPile] = useState([]);
+  const [activeMods, setActiveMods] = useState([]);
+  const [lastOutcome, setLastOutcome] = useState(null);
+
+  // Draft State
+  const [draftChoices, setDraftChoices] = useState([]);
+  const [shopItems, setShopItems] = useState([]);
+
+  // INIT
+  const startRun = () => {
+    setCapital(INITIAL_CAPITAL);
+    setCommission(0);
+    setDay(1);
+    setRelics([]);
+    
+    // Build initial deck from IDs
+    const initDeck = STARTING_DECK.map(id => ({ ...CARD_POOL.find(c => c.id === id), uid: crypto.randomUUID() }));
+    setDeck(initDeck);
+    
+    setGameState('INTERMISSION');
+  };
+
+  const generateBoss = (currentDay) => {
+    const industry = INDUSTRIES[Math.floor(Math.random() * INDUSTRIES.length)];
+    const revenue = Math.floor((20000 + (Math.random() * 80000)) * industry.revMult);
+    const requested = Math.floor(revenue * (0.5 + Math.random() * 0.8));
+
+    const tibYears = Math.max(0, Math.floor(randn_bm() * 5 + 3)); 
+    let tibRisk = tibYears < 2 ? 35 : tibYears < 5 ? 10 : -15;
+
+    const fico = Math.floor(550 + (randn_bm() * 100) + (tibYears * 10));
+    let ficoRisk = fico < 600 ? 35 : fico < 630 ? 20 : fico > 750 ? -30 : 0;
+
+    const isStacked = Math.random() > 0.6;
+    const position = isStacked ? Math.floor(Math.random() * 3) + 2 : 1;
+    let posRisk = position === 2 ? 20 : position >= 3 ? 40 : 0;
+
+    const isBadBanker = Math.random() > (fico > 650 ? 0.8 : 0.4);
+    const nsfs = isBadBanker ? Math.floor(Math.random() * 8) + 2 : Math.floor(Math.random() * 2);
+    const avgBal = Math.floor((revenue / 22) * (isBadBanker ? 0.2 : 1.5));
+    let bankRisk = (nsfs * 5) + (avgBal < (requested * 1.35 / 80) ? 25 : 0);
+
+    const totalBaseRisk = industry.baseRisk + tibRisk + ficoRisk + posRisk + bankRisk;
+
+    return {
+      name: `File #${Math.floor(Math.random() * 9000) + 1000}`,
+      industry, revenue, requested,
+      hidden: {
+        fico: { value: fico, risk: ficoRisk, revealed: false, name: "Credit Profile" },
+        tib: { value: `${tibYears} Yrs`, risk: tibRisk, revealed: false, name: "Time in Biz" },
+        position: { value: `${position}${position === 1 ? 'st' : position === 2 ? 'nd' : position === 3 ? 'rd' : 'th'} Pos`, risk: posRisk, revealed: false, name: "UCC Filings" },
+        bank: { value: `${nsfs} NSF | ${formatMoney(avgBal)}`, risk: bankRisk, revealed: false, name: "Bank Stmts" },
+      },
+      actualDefaultProb: Math.max(1, Math.min(95, totalBaseRisk))
+    };
+  };
+
+  const startEncounter = () => {
+    setBoss(generateBoss(day));
+    setActiveMods([]);
+    setEnergy(BASE_ENERGY + (relics.includes('r_adderall') ? 1 : 0));
+    
+    // Setup Deck
+    let initialDrawPile = shuffleArray([...deck]);
+    let initialHand = [];
+    const drawCount = BASE_DRAW + (relics.includes('r_bloomberg') ? 1 : 0);
+    
+    for(let i=0; i<Math.min(drawCount, initialDrawPile.length); i++) {
+      initialHand.push(initialDrawPile.pop());
+    }
+    
+    setDrawPile(initialDrawPile);
+    setHand(initialHand);
+    setDiscardPile([]);
+    setGameState('ENCOUNTER');
+  };
+
+  const drawCard = () => {
+    if (drawPile.length === 0) {
+      if (discardPile.length === 0) return;
+      // Reshuffle discard into draw
+      const newDraw = shuffleArray([...discardPile]);
+      setHand(h => [...h, newDraw.pop()]);
+      setDrawPile(newDraw);
+      setDiscardPile([]);
+    } else {
+      let dp = [...drawPile];
+      setHand(h => [...h, dp.pop()]);
+      setDrawPile(dp);
+    }
+  };
+
+  const playCard = (cardIndex) => {
+    const card = hand[cardIndex];
+    
+    if (energy < card.energy) return;
+
+    if (card.type === 'REVEAL') {
+      if (boss.hidden[card.target].revealed) return; // Cannot play if already revealed
+      setBoss(prev => ({
+        ...prev,
+        hidden: { ...prev.hidden, [card.target]: { ...prev.hidden[card.target], revealed: true } }
+      }));
+    } else if (card.type === 'MODIFIER') {
+      setActiveMods(prev => [...prev, card.mod]);
+    } else if (card.type === 'ENERGY') {
+      setEnergy(e => e + card.val);
+    }
+
+    setEnergy(e => e - card.energy);
+    
+    // Remove from hand, add to discard
+    let newHand = [...hand];
+    newHand.splice(cardIndex, 1);
+    setHand(newHand);
+    setDiscardPile(prev => [...prev, card]);
+  };
+
+  const executePlay = (type) => {
+    let advance = 0;
+    let factor = 0;
+    let riskModifier = 0; 
+    
+    // Apply Active Modifiers from Cards played
+    activeMods.forEach(mod => {
+      riskModifier += mod.risk;
+      factor += mod.factor;
+    });
+
+    if (type === 'FOLD') {
+      setLastOutcome({ type: 'FOLD', profit: 0, msg: "You folded. No capital gained, no commission earned.", success: true });
+      endEncounter(0);
+      return;
+    }
+
+    if (type === 'ALL_IN') {
+      advance = boss.requested;
+      factor += 1.35;
+    } else if (type === 'TECHNICAL') {
+      advance = Math.floor(boss.requested * 0.5); 
+      factor += 1.45 + (relics.includes('r_golf') ? 0.05 : 0); 
+      riskModifier -= 15; 
+    }
+
+    if (capital < advance) {
+      alert("Not enough capital!");
+      return;
+    }
+
+    const finalRisk = Math.max(1, Math.min(95, boss.actualDefaultProb + riskModifier));
+    const roll = Math.random() * 100;
+    
+    if (roll < finalRisk) {
+      // DEFAULT
+      setLastOutcome({ type, profit: -advance, msg: `DEFAULT. Lost ${formatMoney(advance)}.`, success: false, roll: Math.floor(roll), target: Math.floor(finalRisk) });
+      endEncounter(-advance);
+    } else {
+      // WIN
+      const profit = (advance * factor) - advance;
+      setLastOutcome({ type, profit: profit, msg: `CLEARED. Booked ${formatMoney(profit)}.`, success: true, roll: Math.floor(roll), target: Math.floor(finalRisk) });
+      endEncounter(profit);
+    }
+  };
+
+  const endEncounter = (profit) => {
+    setCapital(c => c + profit);
+    if (profit > 0) {
+      setCommission(c => c + Math.floor(profit * 0.10)); // 10% commission on wins
+    }
+    
+    // Generate Draft Choices
+    const choices = [];
+    while(choices.length < 3) {
+      const randomCard = CARD_POOL[Math.floor(Math.random() * CARD_POOL.length)];
+      if(!choices.includes(randomCard)) choices.push(randomCard);
+    }
+    setDraftChoices(choices);
+    setGameState('DRAFT');
+  };
+
+  const draftCard = (card) => {
+    if (card) {
+      setDeck(prev => [...prev, { ...card, uid: crypto.randomUUID() }]);
+    }
+    
+    if (capital <= 0) {
+      setGameState('GAMEOVER');
+    } else {
+      setDay(d => d + 1);
+      setGameState('INTERMISSION');
+    }
+  };
+
+  const generateShop = () => {
+    const items = [];
+    const availableRelics = RELIC_POOL.filter(r => !relics.includes(r.id));
+    
+    while(items.length < 3 && availableRelics.length > 0) {
+      const idx = Math.floor(Math.random() * availableRelics.length);
+      items.push(availableRelics.splice(idx, 1)[0]);
+    }
+    setShopItems(items);
+    setGameState('SHOP');
+  };
+
+  const buyRelic = (relic) => {
+    if (commission >= relic.cost && !relics.includes(relic.id)) {
+      setCommission(c => c - relic.cost);
+      setRelics(r => [...r, relic.id]);
+      if(relic.id === 'r_syndicate') setCapital(c => c + 50000); // Immediate effect
+    }
+  };
+
+  const removeCard = (uid, cost) => {
+    if (commission >= cost) {
+      setCommission(c => c - cost);
+      setDeck(prev => prev.filter(c => c.uid !== uid));
+    }
+  };
+
+  // --- RENDERS ---
+
+  if (gameState === 'MENU') {
+    return (
+      <div className="min-h-screen bg-neutral-950 flex flex-col items-center justify-center p-6 text-neutral-200 font-sans">
+        <div className="max-w-md w-full text-center space-y-8">
+          <Shield className="w-24 h-24 mx-auto text-emerald-600 mb-2 drop-shadow-[0_0_20px_rgba(5,150,105,0.5)]" />
+          <h1 className="text-6xl font-black text-white tracking-tighter uppercase leading-none">Underwriter's<br/><span className="text-emerald-500">Gambit</span></h1>
+          <p className="mt-4 text-neutral-400 font-medium">A Roguelite Deckbuilder.</p>
+          <button onClick={startRun} className="w-full mt-8 py-5 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl shadow-[0_0_30px_rgba(5,150,105,0.3)] transition-all transform hover:-translate-y-1 text-lg uppercase tracking-widest">
+            Enter the Boiler Room
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (gameState === 'INTERMISSION') {
+    return (
+      <div className="min-h-screen bg-neutral-950 flex flex-col items-center justify-center p-6 text-neutral-200">
+        <div className="max-w-xl w-full bg-neutral-900 border border-neutral-800 rounded-3xl p-8 shadow-2xl relative overflow-hidden">
+          <div className="absolute top-0 left-0 w-full h-2 bg-gradient-to-r from-emerald-600 to-blue-600"></div>
+          
+          <h2 className="text-3xl font-black uppercase tracking-tight text-white mb-8 text-center flex items-center justify-center gap-3">
+            <Map className="text-emerald-500"/> Map // Day {day}
+          </h2>
+
+          <div className="grid grid-cols-2 gap-4 mb-8">
+            <div className="bg-neutral-950 p-4 rounded-xl border border-neutral-800 flex flex-col items-center">
+              <span className="text-[10px] uppercase font-bold tracking-widest text-neutral-500 mb-1">Fund Capital</span>
+              <span className="text-2xl font-mono font-bold text-white">{formatMoney(capital)}</span>
+            </div>
+            <div className="bg-neutral-950 p-4 rounded-xl border border-neutral-800 flex flex-col items-center">
+              <span className="text-[10px] uppercase font-bold tracking-widest text-amber-500 mb-1">Your Commission</span>
+              <span className="text-2xl font-mono font-bold text-amber-400">{formatMoney(commission)}</span>
+            </div>
+          </div>
+
+          <div className="flex gap-4 items-center justify-center mb-8 px-4 py-3 bg-neutral-950 rounded-xl border border-neutral-800">
+             <Layers size={18} className="text-neutral-500"/> 
+             <span className="font-bold text-neutral-300">Deck Size: {deck.length} Cards</span>
+             {relics.length > 0 && <span className="text-neutral-600">|</span>}
+             {relics.length > 0 && <span className="font-bold text-blue-400">{relics.length} Relics</span>}
+          </div>
+
+          <div className="flex flex-col gap-4">
+            <button onClick={startEncounter} className="w-full py-4 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl transition-all shadow-lg shadow-emerald-900/20 uppercase tracking-widest flex justify-between items-center px-6">
+              <span>Next File</span> <ChevronRight size={20}/>
+            </button>
+            <button onClick={generateShop} className="w-full py-4 bg-neutral-800 hover:bg-neutral-700 text-amber-400 font-bold border border-neutral-700 rounded-xl transition-all uppercase tracking-widest flex justify-between items-center px-6">
+              <span>Visit Black Market</span> <Store size={20}/>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (gameState === 'SHOP') {
+    const cardRemoveCost = 100 + (Math.floor(day/2) * 50); // scales up
+    return (
+      <div className="min-h-screen bg-neutral-950 p-6 font-sans text-neutral-200">
+        <div className="max-w-4xl mx-auto">
+          
+          <div className="flex justify-between items-center mb-8 border-b border-neutral-800 pb-4">
+            <h1 className="text-3xl font-black text-white uppercase flex items-center gap-3"><Store className="text-amber-500"/> Black Market</h1>
+            <div className="bg-neutral-900 px-4 py-2 rounded-lg border border-neutral-800 flex items-center gap-2">
+              <Banknote className="text-amber-500" size={18}/>
+              <span className="font-mono font-bold text-amber-400 text-xl">{formatMoney(commission)}</span>
+            </div>
+          </div>
+
+          <div className="mb-8">
+            <h2 className="text-sm font-bold text-neutral-500 uppercase tracking-widest mb-4">Relics for Sale</h2>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {shopItems.length === 0 ? <p className="text-neutral-600">Sold out.</p> : 
+                shopItems.map(item => (
+                  <div key={item.id} className="bg-neutral-900 p-5 rounded-2xl border border-neutral-800 flex flex-col justify-between">
+                    <div>
+                      <div className="w-10 h-10 rounded-full bg-neutral-800 flex items-center justify-center text-amber-400 mb-3"><item.icon size={20}/></div>
+                      <h3 className="font-bold text-white mb-1">{item.name}</h3>
+                      <p className="text-xs text-neutral-400 leading-snug">{item.desc}</p>
+                    </div>
+                    <button 
+                      onClick={() => buyRelic(item)}
+                      disabled={commission < item.cost}
+                      className={`mt-4 w-full py-2 rounded-lg font-bold text-sm uppercase transition-colors
+                        ${commission >= item.cost ? 'bg-amber-500 hover:bg-amber-400 text-neutral-950' : 'bg-neutral-950 text-neutral-600 cursor-not-allowed'}`}
+                    >
+                      {formatMoney(item.cost)}
+                    </button>
+                  </div>
+                ))
+              }
+            </div>
+          </div>
+
+          <div>
+             <h2 className="text-sm font-bold text-neutral-500 uppercase tracking-widest mb-4">Card Removal ({formatMoney(cardRemoveCost)})</h2>
+             <div className="bg-neutral-900 p-6 rounded-2xl border border-neutral-800">
+               <p className="text-xs text-neutral-400 mb-4">Select a card to permanently delete from your deck.</p>
+               <div className="flex flex-wrap gap-3">
+                 {deck.map(card => (
+                   <div key={card.uid} className="bg-neutral-950 border border-neutral-800 rounded-lg p-3 flex items-center justify-between gap-4">
+                     <div className="flex items-center gap-2">
+                       <card.icon size={14} className="text-neutral-500"/>
+                       <span className="text-xs font-bold text-neutral-300">{card.name}</span>
+                     </div>
+                     <button 
+                        onClick={() => removeCard(card.uid, cardRemoveCost)}
+                        disabled={commission < cardRemoveCost}
+                        className="text-[10px] uppercase font-bold text-red-400 hover:text-red-300 disabled:text-neutral-600"
+                     >
+                       Remove
+                     </button>
+                   </div>
+                 ))}
+               </div>
+             </div>
+          </div>
+
+          <button onClick={() => setGameState('INTERMISSION')} className="mt-8 px-6 py-3 font-bold text-neutral-400 hover:text-white transition-colors flex items-center gap-2">
+            Leave Shop <ChevronRight size={16}/>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (gameState === 'DRAFT') {
+    return (
+      <div className="min-h-screen bg-neutral-950 flex flex-col items-center justify-center p-6">
+        
+        {/* Outcome Header */}
+        <div className={`max-w-2xl w-full text-center mb-12 p-6 rounded-2xl border ${lastOutcome.success ? 'bg-emerald-950/20 border-emerald-900/50' : 'bg-red-950/20 border-red-900/50'}`}>
+           <h2 className={`text-2xl font-black uppercase tracking-tight mb-2 ${lastOutcome.success ? 'text-emerald-500' : 'text-red-500'}`}>
+            {lastOutcome.msg}
+           </h2>
+           {lastOutcome.type !== 'FOLD' && (
+             <div className="flex justify-center gap-8 font-mono text-sm">
+                <div><span className="text-neutral-500">Risk Target: </span><span className="text-white">{lastOutcome.target}</span></div>
+                <div><span className="text-neutral-500">RNG Roll: </span><span className={lastOutcome.roll < lastOutcome.target ? 'text-red-400' : 'text-emerald-400'}>{lastOutcome.roll}</span></div>
+             </div>
+           )}
+        </div>
+
+        <div className="max-w-4xl w-full">
+          <h2 className="text-2xl font-black text-white uppercase tracking-widest text-center mb-8">Draft a Card</h2>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+            {draftChoices.map((card, i) => (
+               <button key={i} onClick={() => draftCard(card)} className={`h-64 rounded-2xl border flex flex-col items-center justify-center p-6 text-center transition-all transform hover:-translate-y-2 hover:shadow-xl group ${card.color}`}>
+                 <card.icon size={32} className="mb-4 opacity-80 group-hover:opacity-100 transition-opacity"/>
+                 <h3 className="font-black text-lg uppercase tracking-widest mb-2">{card.name}</h3>
+                 <p className="text-xs opacity-80 font-mono mb-4">{card.desc}</p>
+                 <div className="mt-auto inline-flex items-center gap-1 bg-black/30 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-widest">
+                   <Zap size={10}/> {card.energy} Cost
+                 </div>
+               </button>
+            ))}
+          </div>
+          <div className="text-center">
+            <button onClick={() => draftCard(null)} className="px-8 py-3 text-neutral-500 font-bold hover:text-white transition-colors uppercase tracking-widest text-sm">
+              Skip Draft
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (gameState === 'GAMEOVER') {
+    return (
+      <div className="min-h-screen bg-neutral-950 flex flex-col items-center justify-center p-6">
+        <div className="max-w-md w-full bg-neutral-900 rounded-3xl p-8 border border-red-900/50 text-center shadow-2xl">
+          <AlertOctagon className="w-20 h-20 mx-auto text-red-500 mb-6" />
+          <h1 className="text-4xl font-black text-white uppercase tracking-tight mb-2">Fund Blown</h1>
+          <p className="text-neutral-400 mb-8">You survived {day - 1} encounters before liquidation.</p>
+          <button onClick={startRun} className="w-full py-4 bg-neutral-800 hover:bg-neutral-700 text-white font-bold rounded-xl transition-all uppercase tracking-widest">
+            Restart
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // ENCOUNTER UI
+  let combinedMods = { risk: 0, factor: 0 };
+  activeMods.forEach(m => { combinedMods.risk += m.risk; combinedMods.factor += m.factor; });
+
+  return (
+    <div className="min-h-screen bg-[#0a0a0a] text-neutral-200 font-sans flex flex-col overflow-hidden">
+      
+      {/* Top HUD */}
+      <header className="px-6 py-4 flex justify-between items-start z-10 bg-neutral-900/50 border-b border-neutral-800 backdrop-blur-sm">
+        <div className="flex items-center gap-8">
+          <div className="space-y-1">
+            <div className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest flex items-center gap-2">
+              <Briefcase size={12} className="text-emerald-500"/> Fund Status
+            </div>
+            <div className="text-2xl font-black text-white font-mono tracking-tight">{formatMoney(capital)}</div>
+          </div>
+          {relics.length > 0 && (
+            <div className="flex gap-2 border-l border-neutral-800 pl-8">
+              {relics.map(rId => {
+                const r = RELIC_POOL.find(x => x.id === rId);
+                return <div key={rId} className="w-8 h-8 rounded-full bg-neutral-800 border border-neutral-700 flex items-center justify-center text-amber-500" title={r?.name}><r.icon size={14}/></div>
+              })}
+            </div>
+          )}
+        </div>
+        
+        <div className="text-right space-y-1">
+          <div className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest flex items-center justify-end gap-2">
+            <Zap size={12} className="text-blue-400"/> Energy
+          </div>
+          <div className="flex justify-end gap-1 pt-1">
+            {[...Array(energy)].map((_, i) => (
+              <div key={i} className={`w-3 h-6 rounded-sm bg-blue-500 shadow-[0_0_10px_rgba(59,130,246,0.6)]`}></div>
+            ))}
+            {energy === 0 && <span className="text-xs text-neutral-600 font-mono h-6 flex items-center">Exhausted</span>}
+          </div>
+        </div>
+      </header>
+
+      {/* Main Play Area */}
+      <main className="flex-1 flex flex-col items-center p-6 relative h-full">
+        
+        {/* Enemy / Boss */}
+        <div className="w-full max-w-3xl mb-auto">
+          <div className="text-center mb-4">
+             <h2 className="text-xl font-black text-white uppercase tracking-widest mb-1">{boss.name}</h2>
+             <div className="flex items-center justify-center gap-2 text-[10px] uppercase font-bold tracking-widest">
+                <span className="text-neutral-500">IND: {boss.industry.name}</span>
+                <span className="text-neutral-700">|</span>
+                <span className={boss.industry.volatility === 'Extreme' ? 'text-red-500' : 'text-amber-500'}>VOL: {boss.industry.volatility}</span>
+             </div>
+          </div>
+
+          <div className="flex justify-center gap-4 mb-6">
+            <div className="px-4 py-2 bg-neutral-900 rounded-lg border border-neutral-800">
+               <span className="text-[10px] text-neutral-500 uppercase block mb-1">Stated Rev</span>
+               <span className="font-mono text-lg font-bold text-white">{formatMoney(boss.revenue)}</span>
+            </div>
+            <div className="px-4 py-2 bg-neutral-900 rounded-lg border border-neutral-800">
+               <span className="text-[10px] text-emerald-500 uppercase block mb-1">Requested</span>
+               <span className="font-mono text-lg font-bold text-emerald-400">{formatMoney(boss.requested)}</span>
+            </div>
+          </div>
+
+          {/* Hidden intents */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            {Object.entries(boss.hidden).map(([key, data]) => (
+               <div key={key} className={`aspect-[4/3] rounded-xl border flex flex-col items-center justify-center text-center p-3 transition-all
+                  ${data.revealed 
+                    ? (data.risk > 20 ? 'bg-red-950/20 border-red-900/50 shadow-[0_0_15px_rgba(220,38,38,0.1)]' : data.risk < 0 ? 'bg-emerald-950/20 border-emerald-900/50' : 'bg-neutral-900 border-neutral-700')
+                    : 'bg-neutral-950 border-neutral-800 border-dashed opacity-50'}`}>
+                 {data.revealed ? (
+                    <>
+                      <div className="text-[9px] font-bold text-neutral-400 uppercase tracking-widest mb-1">{data.name}</div>
+                      <div className={`font-mono font-bold text-sm leading-tight ${data.risk > 20 ? 'text-red-400' : 'text-white'}`}>{data.value}</div>
+                      <div className={`text-[9px] font-black mt-2 uppercase ${data.risk > 0 ? 'text-red-500' : data.risk < 0 ? 'text-emerald-500' : 'text-neutral-600'}`}>
+                        {data.risk > 0 ? '+RISK' : data.risk < 0 ? '-RISK' : 'SAFE'}
+                      </div>
+                    </>
+                 ) : (
+                    <>
+                      <Search className="text-neutral-700 mb-1" size={16}/>
+                      <div className="text-[9px] font-bold text-neutral-600 uppercase tracking-widest">{data.name}</div>
+                    </>
+                 )}
+               </div>
+            ))}
+          </div>
+
+          {/* Modifiers Display */}
+          {activeMods.length > 0 && (
+             <div className="mt-6 flex justify-center gap-4">
+                <div className="px-3 py-1 rounded-full bg-emerald-950/30 border border-emerald-900/50 text-emerald-400 text-xs font-mono font-bold flex items-center gap-1">
+                  Base Risk Modified: {combinedMods.risk > 0 ? `+${combinedMods.risk}` : combinedMods.risk}
+                </div>
+                <div className="px-3 py-1 rounded-full bg-emerald-950/30 border border-emerald-900/50 text-emerald-400 text-xs font-mono font-bold flex items-center gap-1">
+                  Factor Adjusted: {combinedMods.factor > 0 ? `+${combinedMods.factor.toFixed(2)}` : combinedMods.factor.toFixed(2)}
+                </div>
+             </div>
+          )}
+        </div>
+
+        {/* The Hand / Controls */}
+        <div className="w-full mt-auto relative z-20">
+          
+          {/* Deck Counters */}
+          <div className="flex justify-between items-end mb-4 px-4 text-xs font-bold text-neutral-500 uppercase tracking-widest">
+            <div className="flex items-center gap-2"><Layers size={14}/> Draw: {drawPile.length}</div>
+            <div className="flex items-center gap-2">Discard: {discardPile.length} <Activity size={14}/></div>
+          </div>
+
+          {/* Cards */}
+          <div className="flex justify-center gap-2 md:gap-4 h-48 mb-6">
+            {hand.map((card, idx) => {
+              const canPlay = energy >= card.energy && !(card.type === 'REVEAL' && boss.hidden[card.target].revealed);
+              return (
+                <button 
+                  key={card.uid} 
+                  onClick={() => playCard(idx)}
+                  disabled={!canPlay}
+                  className={`relative w-32 md:w-40 rounded-xl border flex flex-col p-3 transition-all transform hover:-translate-y-4 shadow-xl text-left
+                    ${card.color} ${canPlay ? 'hover:shadow-[0_0_20px_rgba(255,255,255,0.1)] cursor-pointer' : 'opacity-40 grayscale cursor-not-allowed'}`}
+                >
+                  <div className="absolute top-2 left-2 w-6 h-6 rounded-full bg-black/40 flex items-center justify-center font-bold text-xs">
+                    {card.energy}
+                  </div>
+                  <card.icon className="mx-auto mt-6 mb-4 opacity-80" size={28}/>
+                  <div className="font-black text-xs uppercase tracking-wider mb-1 text-center">{card.name}</div>
+                  <div className="text-[9px] font-mono leading-tight opacity-80 text-center mt-auto">{card.desc}</div>
+                </button>
+              )
+            })}
+            {hand.length === 0 && <div className="text-neutral-600 font-mono uppercase text-sm self-center">Hand Empty</div>}
+          </div>
+
+          {/* Execution Row */}
+          <div className="flex gap-2 w-full max-w-4xl mx-auto">
+            <button onClick={() => executePlay('FOLD')} className="flex-[1] py-4 bg-neutral-900 border border-neutral-800 rounded-xl font-bold text-neutral-400 hover:bg-neutral-800 transition-colors uppercase tracking-widest text-xs">
+              Fold
+            </button>
+            <button onClick={() => executePlay('TECHNICAL')} className="flex-[2] py-4 bg-blue-900/20 border border-blue-900/50 rounded-xl font-bold text-blue-400 hover:bg-blue-900/40 transition-colors uppercase tracking-widest text-xs">
+              Tech Play (50%)
+            </button>
+            <button onClick={() => executePlay('ALL_IN')} className="flex-[2] py-4 bg-emerald-600 border border-emerald-500 rounded-xl font-black text-white shadow-[0_0_20px_rgba(5,150,105,0.4)] hover:bg-emerald-500 transition-all uppercase tracking-widest text-xs">
+              All In (100%)
+            </button>
+          </div>
+
+        </div>
+      </main>
+    </div>
+  );
+}
